@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>asum.yo · Y86-64 运行记录</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f9;color:#102743;font:18px/1.5 "Microsoft YaHei",sans-serif}
+main{max-width:1190px;margin:auto;padding:20px 4%}header,nav,.line{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header,.line{justify-content:space-between}b,code,pre{font-family:Consolas,monospace}h1{font-size:24px;margin:0}
+header{color:#185477}nav{margin:16px 0;gap:8px}button,select{padding:9px 14px;border:1px solid #bdccd7;background:white;font:inherit;color:#153259;border-radius:6px;max-width:100%;cursor:pointer}
+button:hover,button:focus-visible{border-color:#08786c}button:disabled{opacity:.45}#next{background:#03665e;color:white}
+#jump{flex:1}input{width:100%;accent-color:#037970;margin:10px 0 18px}
+article{background:#102743;color:white;padding:18px 24px;border-radius:9px}#flow{color:#85f2d9}article b{font-size:clamp(21px,2.7vw,33px);overflow-wrap:anywhere}
+#why{margin:8px 0 0;color:#e9f6ff}.split{display:grid;grid-template-columns:1.4fr 1fr;gap:36px}
+h2{font-size:20px;color:#075e58;margin:17px 0 5px}
+.row{display:flex;gap:16px;border-bottom:1px solid #d5dfe7;padding:7px 0;align-items:baseline;overflow-wrap:anywhere}
+.row span{min-width:4em;color:#465d71}code{font-size:20px;white-space:pre-wrap}#registers .row{justify-content:space-between}
+#registers code{font-weight:bold;color:#064f55}summary{cursor:pointer;margin:14px 0;font-weight:bold}
+pre{overflow:auto;background:white;padding:15px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:17px}
+@media(max-width:750px){main{padding:14px}.split{display:block}body,code{font-size:16px}#jump{flex-basis:100%}.line{gap:6px}article{padding:14px}.row{gap:6px}.row span{min-width:4em}button{padding:7px 9px}}
+</style>
+<main>
+<header><h1>Y86-64　数组求和</h1><span>asum.yo　运行记录</span></header>
+<nav><button id="prev">上一步</button><button id="next">下一步</button><button id="branch">下一次跳转或返回</button>
+<select id="jump" aria-label="选择指令"></select></nav>
+<input id="pos" type="range" min="1" value="1" aria-label="当前指令序号">
+<article aria-live="polite"><div class="line"><b id="instr"></b><b id="flow"></b></div><p id="why"></p></article>
+<div class="split"><section><h2>当前指令的六个阶段</h2><div id="path"></div></section>
+<section><h2>执行后状态</h2><div id="registers"></div></section></div>
+<details><summary>查看本次运行的 cpu.py 源码</summary><select id="stage" aria-label="选择源码阶段"></select><pre id="src"></pre></details>
+</main>
+<script>
+const [T,S]=/*TRACE*/null;
+const $=id=>document.getElementById(id), hx=n=>'0x'+n.toString(16).padStart(3,'0');
+const names=['取指','译码','执行','访存','写回','更新 PC'];
+const set=(id,s)=>$(id).textContent=s;
+const rows=(id,data)=>$(id).replaceChildren(...data.map(([k,v])=>{
+ const row=document.createElement('div'),label=document.createElement('span'),value=document.createElement('code');
+ row.className='row';label.textContent=k;value.textContent=v;row.append(label,value);return row;}));
+let i=0;
+T.forEach((s,j)=>$('jump').add(new Option((j+1)+' / '+T.length+'　'+hx(s.pc)+'  '+s.asm,j)));
+names.forEach((s,j)=>$('stage').add(new Option(s,j)));
+$('stage').onchange=()=>set('src',S[$('stage').selectedIndex]);$('stage').onchange();
+$('pos').max=T.length;
+function render(j){
+ i=Math.min(Math.max(j,0),T.length-1);
+ const s=T[i],r=s.reg,[op,arg]=s.asm.split(' '),stop=op==='halt',call=op==='call',ret=op==='ret',branch=op[0]==='j',load=op==='mrmovq',imm=op==='irmovq';
+ const target=arg?.split(',')[1], A=hx(s.valA), B=hx(s.valB), C=hx(s.valC), E=hx(s.valE), M=hx(s.valM), P=hx(s.valP);
+ $('jump').selectedIndex=i;$('pos').value=i+1;$('prev').disabled=i===0;$('next').disabled=i===T.length-1;
+ $('branch').disabled=i===T.length-1;
+ set('instr',s.asm);set('flow',stop?'PC = '+hx(s.pc)+'　HLT':'PC  '+hx(s.pc)+' → '+hx(s.next));
+ const info={irmovq:'取出指令中的常数，把它写进 '+target+'。',call:'把返回地址 '+P+' 存到新栈顶 '+E+'，转入 '+arg+'。',ret:'从旧栈顶 '+A+' 读出返回地址 '+M+'，栈指针加 8。',jmp:'先去检查循环条件，避免空数组也进入循环。',jne:'还剩 '+r.rsi+' 个元素，ZF = '+s.cc.ZF+(s.Cnd?'，进入循环体。':'，退出循环，准备返回。'),andq:'对计数器做按位与，保留原值，同时设置零标志。',xorq:'同一个数与自身异或，累加器清零。',subq:'剩余元素数减一，更新零标志，供下一条 jne 判断。',addq:target==='%rax'?'把刚读到的元素加入累加器。':'数组指针前进 8 字节，指向下一个元素。',mrmovq:'从地址 '+E+' 读取一个 8 字节元素，写入 %r10。',halt:'程序停机，PC 留在 halt，%rax 保存四个元素的和。'};
+ set('why',info[op]);
+ const d=[stop?'读到 halt，置 HLT':'valP='+P+((call||branch||imm||load)?'   valC='+C:''),
+ (branch||imm)?'无源寄存器':call||load?'valB='+B:'valA='+A+'   valB='+B,
+ branch?'Cnd='+Boolean(s.Cnd):'valE='+E,
+ call?'M['+E+'] ← '+P:load||ret?'valM=M['+(load?E:A)+']='+M:'不访问数据内存',
+ branch?'不写寄存器':(call||ret?'%rsp':target)+' ← '+(load?M:E),
+ (ret?'valM':call||branch&&s.Cnd?'valC':'valP')+' = '+hx(s.next)];
+ rows('path',names.map((n,k)=>[n,stop&&k?'未执行':d[k]]));
+ rows('registers',[['%rax 累加和',hx(r.rax)],['%rsi 剩余个数',r.rsi],['%rdi 数组指针',hx(r.rdi)],['%r10 当前元素',hx(r.r10)],['%rsp 栈指针',hx(r.rsp)],['条件码','ZF '+s.cc.ZF+'  SF '+s.cc.SF+'  OF '+s.cc.OF]]);
+}
+$('pos').oninput=e=>render(+e.target.value-1);$('jump').onchange=e=>render(+e.target.value);
+$('prev').onclick=()=>render(i-1);$('next').onclick=()=>render(i+1);
+$('branch').onclick=()=>{
+ const dest=T.findIndex((s,k)=>k>i&&/^(call|ret|j|halt)/.test(s.asm));
+ render(dest<0?T.length-1:dest);
+};
+document.onkeydown=e=>{if(!['SELECT','INPUT'].includes(e.target.tagName)&&['ArrowLeft','ArrowRight'].includes(e.key))render(i+(e.key==='ArrowLeft'?-1:1));};
+render(0);
+</script></html>
